@@ -13,8 +13,8 @@ const identityLabel = "GIRAULT-ID-v1"
 // IdentityToInt строит числовой идентификатор I = SHA-256(label || name) mod n.
 func IdentityToInt(name string, n *big.Int) *big.Int {
 	h := sha256.New()
-	h.Write([]byte(identityLabel))
-	h.Write([]byte(name))
+	writeLP(h, []byte(identityLabel))
+	writeLP(h, []byte(name))
 	I := new(big.Int).SetBytes(h.Sum(nil))
 	return I.Mod(I, n)
 }
@@ -89,4 +89,23 @@ func RecoverV(pp *PublicParams, P, I *big.Int) *big.Int {
 // VerifyPublicKey проверяет соотношение P^e + I ≡ v (mod n).
 func VerifyPublicKey(pp *PublicParams, P, I, v *big.Int) bool {
 	return RecoverV(pp, P, I).Cmp(new(big.Int).Mod(v, pp.N)) == 0
+}
+
+// RawKey вычисляет сырой общий ключ K_raw = (P_peer^e + I_peer)^s mod n = g^(-s_peer*s).
+func RawKey(pp *PublicParams, peerP, peerI, s *big.Int) (*big.Int, error) {
+	if peerP.Sign() <= 0 || peerP.Cmp(pp.N) >= 0 {
+		return nil, errors.New("P собеседника вне диапазона [1, n)")
+	}
+	if peerI.Sign() < 0 || peerI.Cmp(pp.N) >= 0 {
+		return nil, errors.New("I собеседника вне диапазона [0, n)")
+	}
+
+	base := RecoverV(pp, peerP, peerI)
+	if base.Cmp(one) <= 0 || base.Cmp(new(big.Int).Sub(pp.N, one)) == 0 {
+		return nil, errors.New("вырожденное значение P^e + I собеседника")
+	}
+	if new(big.Int).GCD(nil, nil, base, pp.N).Cmp(one) != 0 {
+		return nil, errors.New("P^e + I собеседника не взаимно просто с n")
+	}
+	return new(big.Int).Exp(base, s, pp.N), nil
 }
