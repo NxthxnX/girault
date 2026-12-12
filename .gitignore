@@ -1,0 +1,6 @@
+# Сгенерированные при работе файлы
+data/*/*.hex
+data/*/*.log
+data/*/*.txt
+data/*/registry.json
+data/*/*.tmp

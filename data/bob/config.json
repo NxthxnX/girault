@@ -1,0 +1,8 @@
+{
+    "name": "bob",
+    "display_name": "Боб",
+    "listen": "127.0.0.1:7002",
+    "peer_name": "alice",
+    "peer_addr": "127.0.0.1:7001",
+    "trent_addr": "127.0.0.1:7000"
+}

@@ -1,0 +1,6 @@
+{
+    "name": "trent",
+    "listen": "127.0.0.1:7000",
+    "modulus_bits": 2048,
+    "public_exponent": 65537
+}
