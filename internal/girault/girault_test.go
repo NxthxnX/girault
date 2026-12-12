@@ -2,6 +2,7 @@ package girault
 
 import (
 	"bytes"
+	"crypto/rand"
 	"math/big"
 	"testing"
 )
@@ -201,5 +202,27 @@ func TestExampleEphemeral(t *testing.T) {
 
 	if kAlice.Cmp(exampleK) != 0 || kBob.Cmp(exampleK) != 0 {
 		t.Fatalf("k_A=%s k_B=%s, ожидалось %s", kAlice, kBob, exampleK)
+	}
+}
+
+func TestExampleZKP(t *testing.T) {
+	pp := exampleParams()
+	s := new(big.Int).Sub(exampleLambda, big.NewInt(5))
+	v, _ := ComputeV(pp, s)
+	proof, err := Prove(rand.Reader, pp, v, exampleIA, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyProof(pp, v, exampleIA, proof); err != nil {
+		t.Fatalf("честное доказательство отклонено: %v", err)
+	}
+	// Мэллори пытается выдать то же доказательство за другой идентификатор.
+	if err := VerifyProof(pp, v, exampleIB, proof); err == nil {
+		t.Fatalf("доказательство для чужого I принято")
+	}
+	// Доказательство без знания s.
+	forged := &Proof{T: proof.T, Z: new(big.Int).Add(proof.Z, one)}
+	if err := VerifyProof(pp, v, exampleIA, forged); err == nil {
+		t.Fatalf("поддельное доказательство принято")
 	}
 }
