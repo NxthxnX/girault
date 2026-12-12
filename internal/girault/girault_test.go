@@ -2,6 +2,7 @@ package girault
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"math/big"
 	"testing"
@@ -224,5 +225,86 @@ func TestExampleZKP(t *testing.T) {
 	forged := &Proof{T: proof.T, Z: new(big.Int).Add(proof.Z, one)}
 	if err := VerifyProof(pp, v, exampleIA, forged); err == nil {
 		t.Fatalf("поддельное доказательство принято")
+	}
+}
+
+// Полный цикл: генерация Трента, регистрация, выработка ключа.
+func TestFullProtocolRandom(t *testing.T) {
+	bits := 1024
+	if testing.Short() {
+		bits = 256
+	}
+	pp, sec, err := GenerateTrent(context.Background(), rand.Reader, bits, 65537, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pp.N.BitLen() != bits {
+		t.Fatalf("длина n = %d бит, ожидалось %d", pp.N.BitLen(), bits)
+	}
+	if new(big.Int).Mul(sec.P, sec.Q).Cmp(pp.N) != 0 {
+		t.Fatalf("n != p*q")
+	}
+	pPrime := new(big.Int).Rsh(sec.P, 1)
+	qPrime := new(big.Int).Rsh(sec.Q, 1)
+	lambda := Lambda(sec.P, sec.Q)
+	if !HasMaxOrder(pp.G, pp.N, lambda, []*big.Int{two, pPrime, qPrime}) {
+		t.Fatalf("g не имеет максимального порядка")
+	}
+
+	type party struct {
+		name    string
+		I, s, P *big.Int
+	}
+	register := func(name string) party {
+		I := IdentityToInt(name, pp.N)
+		s, err := NewSecret(rand.Reader, pp.N)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := ComputeV(pp, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof, err := Prove(rand.Reader, pp, v, I, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyProof(pp, v, I, proof); err != nil {
+			t.Fatalf("%s: ZKP отклонено: %v", name, err)
+		}
+		P, err := IssuePublicKey(pp, sec.D, v, I)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !VerifyPublicKey(pp, P, I, v) {
+			t.Fatalf("%s: P^e + I != g^(-s)", name)
+		}
+		return party{name, I, s, P}
+	}
+	alice := register("alice")
+	bob := register("bob")
+
+	rawB, err := RawKey(pp, alice.P, alice.I, bob.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawA, err := RawKey(pp, bob.P, bob.I, alice.s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawA.Cmp(rawB) != 0 {
+		t.Fatalf("K_raw не совпадают")
+	}
+	kA := DeriveKey(pp.N, rawA, alice.I, bob.I)
+	kB := DeriveKey(pp.N, rawB, bob.I, alice.I)
+	if !bytes.Equal(kA, kB) || len(kA)*8 != 256 {
+		t.Fatalf("итоговые 256-битные ключи не совпадают")
+	}
+
+	// Злоумышленник с чужим s не получает тот же ключ.
+	eve, _ := NewSecret(rand.Reader, pp.N)
+	rawE, _ := RawKey(pp, alice.P, alice.I, eve)
+	if rawE.Cmp(rawA) == 0 {
+		t.Fatalf("ключ совпал без знания s_B")
 	}
 }
