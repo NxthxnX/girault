@@ -13,6 +13,8 @@ import (
 // Уровни записей.
 const (
 	LevelInfo  = "INFO"
+	LevelSend  = "SEND"
+	LevelRecv  = "RECV"
 	LevelKey   = "KEY"
 	LevelError = "ERROR"
 )
@@ -32,6 +34,10 @@ type Entry struct {
 // String форматирует запись в одну строку.
 func (e Entry) String() string {
 	switch e.Level {
+	case LevelSend:
+		return fmt.Sprintf("%s [%s] %-5s -> %s %s", e.Time, e.Actor, e.Level, e.Peer, e.Text)
+	case LevelRecv:
+		return fmt.Sprintf("%s [%s] %-5s <- %s %s", e.Time, e.Actor, e.Level, e.Peer, e.Text)
 	default:
 		return fmt.Sprintf("%s [%s] %-5s %s", e.Time, e.Actor, e.Level, e.Text)
 	}
@@ -102,3 +108,9 @@ func (l *Logger) Keyf(format string, args ...any) {
 func (l *Logger) Errorf(format string, args ...any) {
 	l.write(LevelError, "", fmt.Sprintf(format, args...))
 }
+
+// Sent журналирует отправленное сообщение целиком.
+func (l *Logger) Sent(peer, message string) { l.write(LevelSend, peer, message) }
+
+// Received журналирует полученное сообщение целиком.
+func (l *Logger) Received(peer, message string) { l.write(LevelRecv, peer, message) }
