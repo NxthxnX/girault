@@ -82,6 +82,8 @@ func (l *Logger) write(level, peer, text string) {
 	e := Entry{Time: time.Now().Format(TimeFormat), Actor: l.actor, Level: level, Peer: peer, Text: text}
 	line := e.String() + "\n"
 	l.mu.Lock()
+	defer l.mu.Unlock()
+
 	if l.file != nil {
 		l.file.WriteString(line)
 	}
