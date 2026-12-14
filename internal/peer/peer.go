@@ -4,9 +4,13 @@
 package peer
 
 import (
+	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"path/filepath"
@@ -264,4 +268,235 @@ func (p *Participant) Close() {
 	}
 	p.mu.Unlock()
 	p.log.Close()
+}
+
+// Listen запускает приём входящих соединений.
+func (p *Participant) Listen(ctx context.Context) error {
+	ln, err := net.Listen("tcp", p.cfg.Listen)
+	if err != nil {
+		return p.fail("запуск listener", err)
+	}
+	p.mu.Lock()
+	p.ln = ln
+	p.mu.Unlock()
+	p.log.Infof("ожидание входящих соединений на %s", ln.Addr())
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+	}()
+	go func() {
+		for {
+			nc, err := ln.Accept()
+			if err != nil {
+				if ctx.Err() == nil {
+					p.log.Errorf("listener: %v", err)
+				}
+				p.mu.Lock()
+				p.ln = nil
+				p.mu.Unlock()
+				return
+			}
+			go p.handleConn(nc)
+		}
+	}()
+	return nil
+}
+
+func (p *Participant) handleConn(nc net.Conn) {
+	c := transport.Wrap(nc, p.cfg.Name, nc.RemoteAddr().String(), p.log)
+	defer c.Close()
+	p.log.Infof("входящее соединение от %s", c.RemoteAddr())
+	m, err := c.Recv()
+	if err != nil {
+		if !errors.Is(err, io.EOF) {
+			p.log.Errorf("входящее соединение: %v", err)
+		}
+		return
+	}
+	switch m.Type {
+	case transport.TypeKeyInit:
+		if err := p.respondKeyExchange(c, m); err != nil {
+			p.fail("выработка ключа (ответ)", err)
+			c.SendError(err.Error())
+		}
+	default:
+		p.log.Errorf("неожиданное сообщение %s", m.Type)
+		c.SendError("неожиданное сообщение " + m.Type)
+	}
+}
+
+// ready возвращает параметры и ключи или ошибку, если участник не зарегистрирован.
+func (p *Participant) ready() (*girault.PublicParams, *storage.Credentials, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.params == nil {
+		return nil, nil, errors.New("нет параметров Трента")
+	}
+	if p.creds == nil {
+		return nil, nil, errors.New("участник не зарегистрирован у Трента")
+	}
+	return p.params, p.creds, nil
+}
+
+// peerValues разбирает и проверяет {id, I, P} собеседника.
+func peerValues(pp *girault.PublicParams, kx transport.KeyExchange) (I, P *big.Int, err error) {
+	if kx.ID == "" {
+		return nil, nil, errors.New("пустой идентификатор собеседника")
+	}
+	if I, err = bigx.ParseHex(kx.I); err != nil {
+		return nil, nil, fmt.Errorf("I: %w", err)
+	}
+	if P, err = bigx.ParseHex(kx.P); err != nil {
+		return nil, nil, fmt.Errorf("P: %w", err)
+	}
+	if want := girault.IdentityToInt(kx.ID, pp.N); want.Cmp(I) != 0 {
+		return nil, nil, fmt.Errorf("I не соответствует идентификатору %q", kx.ID)
+	}
+	return I, P, nil
+}
+
+func (p *Participant) deriveKey(pp *girault.PublicParams, creds *storage.Credentials, peerID string, peerI, peerP *big.Int) ([]byte, error) {
+	raw, err := girault.RawKey(pp, peerP, peerI, creds.S)
+	if err != nil {
+		return nil, err
+	}
+	p.log.Keyf("вычислен K_raw = (P_%s^e + I_%s)^s_%s mod n (%d бит)", peerID, peerID, p.cfg.Name, raw.BitLen())
+	key := girault.DeriveKey(pp.N, raw, creds.I, peerI)
+	p.log.Keyf("KDF SHA-256: итоговый ключ %d бит", len(key)*8)
+	return key, nil
+}
+
+func (p *Participant) confirmTag(key []byte, sender string, pp *girault.PublicParams, creds *storage.Credentials, peerI, peerP *big.Int) []byte {
+	return girault.ConfirmTag(key, sender, pp.N, creds.I, creds.P, peerI, peerP)
+}
+
+func (p *Participant) acceptKey(key []byte, peerID string) error {
+	if err := p.store.SaveSessionKey(key); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.key = key
+	p.keyPeer = peerID
+	p.lastErr = ""
+	p.mu.Unlock()
+	p.log.Keyf("общий ключ с %s подтверждён обеими сторонами и сохранён в %s", peerID, storage.FileSessionKey)
+	return nil
+}
+
+// StartKeyExchange — выработка ключа по инициативе этого участника:
+// 1) -> {P, I}; 2) <- {P_peer, I_peer}; 3) вычисление ключа; 4) взаимное подтверждение.
+func (p *Participant) StartKeyExchange() error {
+	p.clearError()
+	pp, creds, err := p.ready()
+	if err != nil {
+		return p.fail("выработка ключа", err)
+	}
+	p.log.Infof("инициирую выработку общего ключа с %s (%s)", p.cfg.PeerName, p.cfg.PeerAddr)
+	c, err := transport.Dial(p.cfg.PeerAddr, p.cfg.Name, p.cfg.PeerName, p.log)
+	if err != nil {
+		return p.fail("выработка ключа", err)
+	}
+	defer c.Close()
+
+	if err := c.Send(transport.TypeKeyInit, transport.KeyExchange{ID: creds.Identity, I: bigx.Hex(creds.I), P: bigx.Hex(creds.P)}); err != nil {
+		return p.fail("выработка ключа", err)
+	}
+	var reply transport.KeyExchange
+	if _, err := c.Expect(transport.TypeKeyReply, &reply); err != nil {
+		return p.fail("выработка ключа", err)
+	}
+	peerI, peerP, err := peerValues(pp, reply)
+	if err != nil {
+		c.SendError(err.Error())
+		return p.fail("выработка ключа", err)
+	}
+	key, err := p.deriveKey(pp, creds, reply.ID, peerI, peerP)
+	if err != nil {
+		c.SendError(err.Error())
+		return p.fail("выработка ключа", err)
+	}
+	myTag := p.confirmTag(key, creds.Identity, pp, creds, peerI, peerP)
+	if err := c.Send(transport.TypeKeyConfirm, transport.KeyConfirm{MAC: fmt.Sprintf("%x", myTag)}); err != nil {
+		return p.fail("выработка ключа", err)
+	}
+	var conf transport.KeyConfirm
+	if _, err := c.Expect(transport.TypeKeyConfirm, &conf); err != nil {
+		return p.fail("подтверждение ключа", err)
+	}
+	if err := p.checkTag(conf.MAC, p.confirmTag(key, reply.ID, pp, creds, peerI, peerP)); err != nil {
+		return p.fail("подтверждение ключа", err)
+	}
+	if err := p.acceptKey(key, reply.ID); err != nil {
+		return p.fail("сохранение ключа", err)
+	}
+	return nil
+}
+
+// respondKeyExchange — выработка ключа по инициативе собеседника.
+func (p *Participant) respondKeyExchange(c *transport.Conn, m *transport.Message) error {
+	pp, creds, err := p.ready()
+	if err != nil {
+		return err
+	}
+	var init transport.KeyExchange
+	if err := m.Decode(&init); err != nil {
+		return err
+	}
+	p.log.Infof("%s инициировал выработку общего ключа", init.ID)
+	if init.ID != p.cfg.PeerName {
+		p.log.Infof("внимание: идентификатор %q отличается от ожидаемого peer_name %q", init.ID, p.cfg.PeerName)
+	}
+	peerI, peerP, err := peerValues(pp, init)
+	if err != nil {
+		return err
+	}
+	key, err := p.deriveKey(pp, creds, init.ID, peerI, peerP)
+	if err != nil {
+		return err
+	}
+	if err := c.Send(transport.TypeKeyReply, transport.KeyExchange{ID: creds.Identity, I: bigx.Hex(creds.I), P: bigx.Hex(creds.P)}); err != nil {
+		return err
+	}
+	var conf transport.KeyConfirm
+	if _, err := c.Expect(transport.TypeKeyConfirm, &conf); err != nil {
+		return err
+	}
+	if err := p.checkTag(conf.MAC, p.confirmTag(key, init.ID, pp, creds, peerI, peerP)); err != nil {
+		return err
+	}
+	myTag := p.confirmTag(key, creds.Identity, pp, creds, peerI, peerP)
+	if err := c.Send(transport.TypeKeyConfirm, transport.KeyConfirm{MAC: fmt.Sprintf("%x", myTag)}); err != nil {
+		return err
+	}
+	return p.acceptKey(key, init.ID)
+}
+
+func (p *Participant) checkTag(gotHex string, want []byte) error {
+	got, err := hex.DecodeString(gotHex)
+	if err != nil {
+		return fmt.Errorf("MAC: %w", err)
+	}
+	if !hmac.Equal(got, want) {
+		return errors.New("MAC подтверждения не совпал: ключи сторон различаются")
+	}
+	p.log.Keyf("MAC подтверждения собеседника верен: ключи совпадают")
+	return nil
+}
+
+func (p *Participant) sessionKey() ([]byte, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.key == nil {
+		return nil, errors.New("общий ключ ещё не выработан")
+	}
+	return append([]byte(nil), p.key...), nil
+}
+
+// SessionKeyHex возвращает итоговый 256-битный ключ в hex.
+func (p *Participant) SessionKeyHex() (string, error) {
+	key, err := p.sessionKey()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", key), nil
 }

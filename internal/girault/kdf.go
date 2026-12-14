@@ -1,6 +1,7 @@
 package girault
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"hash"
@@ -12,7 +13,10 @@ import (
 // KeySize — длина итогового общего ключа в байтах (256 бит).
 const KeySize = 32
 
-const kdfLabel = "GIRAULT-KDF-v1"
+const (
+	kdfLabel     = "GIRAULT-KDF-v1"
+	confirmLabel = "GIRAULT-CONFIRM-v1"
+)
 
 // DeriveKey получает 256-битный ключ из K_raw:
 // K = SHA-256(label || I_min || I_max || K_raw), где числа дополнены до длины n.
@@ -38,4 +42,22 @@ func writeLP(h hash.Hash, b []byte) {
 	binary.BigEndian.PutUint32(l[:], uint32(len(b)))
 	h.Write(l[:])
 	h.Write(b)
+}
+
+// ConfirmTag — HMAC-SHA256(K, label || sender || I_min,P_min || I_max,P_max).
+// Стороны обмениваются тегами, чтобы убедиться, что выработали одинаковый ключ,
+// не раскрывая сам ключ.
+func ConfirmTag(key []byte, sender string, n, iA, pA, iB, pB *big.Int) []byte {
+	size := bigx.ByteLen(n)
+	if iA.Cmp(iB) > 0 {
+		iA, pA, iB, pB = iB, pB, iA, pA
+	}
+	m := hmac.New(sha256.New, key)
+	writeLP(m, []byte(confirmLabel))
+	writeLP(m, []byte(sender))
+	writeLP(m, bigx.PadBytes(iA, size))
+	writeLP(m, bigx.PadBytes(pA, size))
+	writeLP(m, bigx.PadBytes(iB, size))
+	writeLP(m, bigx.PadBytes(pB, size))
+	return m.Sum(nil)
 }

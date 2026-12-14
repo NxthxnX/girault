@@ -8,6 +8,9 @@ const (
 	TypeParamsResponse   = "PARAMS_RESPONSE"
 	TypeRegisterRequest  = "REGISTER_REQUEST"
 	TypeRegisterResponse = "REGISTER_RESPONSE"
+	TypeKeyInit          = "KEY_INIT"
+	TypeKeyReply         = "KEY_REPLY"
+	TypeKeyConfirm       = "KEY_CONFIRM"
 	TypeError            = "ERROR"
 )
 
@@ -39,6 +42,18 @@ type RegisterRequest struct {
 // RegisterResponse — открытый ключ P = (v - I)^d mod n.
 type RegisterResponse struct {
 	P string `json:"P"`
+}
+
+// KeyExchange — {P, I} участника (KEY_INIT и KEY_REPLY).
+type KeyExchange struct {
+	ID string `json:"id"`
+	I  string `json:"I"`
+	P  string `json:"P"`
+}
+
+// KeyConfirm — подтверждение ключа HMAC-SHA256(K, transcript).
+type KeyConfirm struct {
+	MAC string `json:"mac"`
 }
 
 // ErrorPayload — описание ошибки.

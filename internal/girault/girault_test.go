@@ -116,6 +116,19 @@ func TestDeriveKey(t *testing.T) {
 	}
 }
 
+func TestConfirmTag(t *testing.T) {
+	key := DeriveKey(exampleN, big.NewInt(42), exampleIA, exampleIB)
+	pA, pB := big.NewInt(907), big.NewInt(682111)
+	a := ConfirmTag(key, "alice", exampleN, exampleIA, pA, exampleIB, pB)
+	b := ConfirmTag(key, "alice", exampleN, exampleIB, pB, exampleIA, pA)
+	if !bytes.Equal(a, b) {
+		t.Fatalf("тег не должен зависеть от порядка пар")
+	}
+	if bytes.Equal(a, ConfirmTag(key, "bob", exampleN, exampleIA, pA, exampleIB, pB)) {
+		t.Fatalf("теги разных отправителей совпали")
+	}
+}
+
 // Наш вариант протокола использует v = g^(-s). При s = λ - k имеем g^(-s) = g^k,
 // поэтому на тех же числах получаются те же открытые ключи, что в учебном примере.
 func TestExampleStaticKeyAgreement(t *testing.T) {

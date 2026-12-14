@@ -7,9 +7,11 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
 
 	"github.com/NxthxnX/girault/internal/peer"
@@ -18,7 +20,10 @@ import (
 const help = `Команды:
   params              получить n, e, g у Трента
   register            зарегистрироваться у Трента (s, v = g^-s, ZKP, P)
+  exchange            начать выработку общего ключа с собеседником
+  key                 показать общий ключ (hex)
   status              показать состояние
+  wait                ждать входящих соединений до Ctrl+C
   help, quit`
 
 func main() {
@@ -35,8 +40,19 @@ func main() {
 	}
 	defer p.Close()
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := p.Listen(ctx); err != nil {
+		os.Exit(1)
+	}
+
 	if args := flag.Args(); len(args) > 0 {
 		for _, a := range args {
+			if a == "wait" {
+				fmt.Println("ожидание входящих соединений, Ctrl+C для выхода")
+				<-ctx.Done()
+				return
+			}
 			if err := exec(p, a); err != nil {
 				os.Exit(1)
 			}
@@ -58,16 +74,20 @@ func main() {
 	}()
 	for {
 		fmt.Printf("%s> ", p.Config().Name)
-		line, ok := <-lines
-		if !ok {
+		select {
+		case <-ctx.Done():
 			return
-		}
-		line = strings.TrimSpace(line)
-		if line == "quit" || line == "exit" {
-			return
-		}
-		if line != "" {
-			exec(p, line)
+		case line, ok := <-lines:
+			if !ok {
+				return
+			}
+			line = strings.TrimSpace(line)
+			if line == "quit" || line == "exit" {
+				return
+			}
+			if line != "" {
+				exec(p, line)
+			}
 		}
 	}
 }
@@ -81,10 +101,17 @@ func exec(p *peer.Participant, line string) error {
 		err = p.FetchParams()
 	case "register":
 		err = p.Register()
+	case "exchange":
+		err = p.StartKeyExchange()
 	case "status":
 		st := p.Status()
 		fmt.Printf("имя=%s слушаю=%s собеседник=%s (%s) Трент=%s\nпараметры=%v (%d бит) зарегистрирован=%v ключ=%v\n",
 			st.Name, st.Listen, st.PeerName, st.PeerAddr, st.TrentAddr, st.ParamsLoaded, st.ModulusBits, st.Registered, st.KeyEstablished)
+	case "key":
+		var k string
+		if k, err = p.SessionKeyHex(); err == nil {
+			fmt.Println("KEY=" + k)
+		}
 	case "help":
 		fmt.Println(help)
 	default:
